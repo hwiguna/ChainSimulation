@@ -1,0 +1,19 @@
+{
+  "name": "chain-simulation",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5183 --strictPort",
+    "build": "vite build --base=./",
+    "test": "node test/physics.test.mjs && node test/hang.test.mjs && node test/settle.test.mjs"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
+    "three": "^0.188.0",
+    "three-gpu-pathtracer": "^0.0.31",
+    "three-mesh-bvh": "^0.10.1"
+  },
+  "devDependencies": {
+    "vite": "^8.4.6"
+  }
+}

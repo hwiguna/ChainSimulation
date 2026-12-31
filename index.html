@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chain Simulation</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #15161a; color: #ece8e1; font: 14px/1.4 "Segoe UI", system-ui, sans-serif; }
+  #stage canvas { display: block; touch-action: none; }
+  #bar { position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; width: max-content; max-width: calc(100vw - 24px); opacity: 0; transition: opacity .4s; }
+  .ready #bar { opacity: 1; }
+  button { font: inherit; color: inherit; background: rgb(24 25 29 / .82); border: 1px solid rgb(255 255 255 / .16); border-radius: 6px; padding: 9px 14px; min-height: 40px; cursor: pointer; }
+  button:hover:not(:disabled) { background: rgb(52 54 61 / .92); }
+  button:focus-visible { outline: 2px solid #ffb59f; outline-offset: 2px; }
+  button:disabled { opacity: .45; cursor: default; }
+  button[aria-pressed=true] { background: #ece8e1; color: #15161a; }
+  #drop { background: #a81f12; border-color: #c8402f; min-width: 112px; }
+  #drop:hover:not(:disabled) { background: #c02a1b; }
+  #status { position: fixed; top: 18px; left: 0; right: 0; text-align: center; font-variant-numeric: tabular-nums; text-shadow: 0 1px 4px #000; pointer-events: none; }
+  #meter { position: fixed; left: 14px; top: 12px; font-size: 12px; opacity: .7; font-variant-numeric: tabular-nums; text-shadow: 0 1px 3px #000; pointer-events: none; }
+  .failed #status { top: 45%; padding: 0 24px; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="status" role="status">Loading…</div>
+<div id="meter"></div>
+<div id="bar">
+  <button id="drop" title="Space">Drop weight</button>
+  <button id="ball" title="B">Throw ball</button>
+  <button id="slow" title="S" aria-pressed="false">Slow motion</button>
+  <button id="still" title="P">Path-traced still</button>
+  <button id="save">Save image</button>
+  <button id="reset" title="R">Reset</button>
+</div>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>
