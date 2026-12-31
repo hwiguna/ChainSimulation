@@ -20,6 +20,9 @@ export const RAISED = { x: 2.5, y: 7.2, z: 0 };
 
 export const DEFAULTS = { hz: 480, iterations: 8, frequency: 120, weightMass: 15, linkMass: 1, ballMass: 6, arc: 6, pull: 25, friction: 0.35, drag: 0.42, spinDrag: 1 };
 
+// Softest impact worth hearing, in m/s.
+const QUIETEST = { link: 0.12, weight: 0.05, ball: 0.15 };
+
 const HALF_TURN = Math.SQRT1_2;
 const ease = t => t * t * (3 - 2 * t);
 
@@ -89,6 +92,8 @@ export class ChainSim {
     this.phase = 'hanging';
     this.idle = 0;
     this.settled = false;
+    this.hits = [];
+    this.motion = new Map();
 
     const steel = d => d.setFriction(this.o.friction).setRestitution(0.05);
     const fixed = w.createRigidBody(RAPIER.RigidBodyDesc.fixed());
@@ -145,7 +150,7 @@ export class ChainSim {
 
   // Lob a loose steel ball at the middle of the chain.
   throwBall() {
-    if (this.ball) this.world.removeRigidBody(this.ball);
+    if (this.ball) { this.motion.delete(this.ball); this.world.removeRigidBody(this.ball); }
     const target = this.links[6].translation(), from = { x: -5.5, y: 6.5, z: 2.2 }, t = 0.75;
     this.ball = this.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(from.x, from.y, from.z)
       .setLinvel((target.x - from.x) / t, (target.y - from.y) / t + 9.81 * t / 2, (target.z - from.z) / t)
@@ -171,10 +176,29 @@ export class ChainSim {
       this.weight.setNextKinematicRotation({ x: q.x / n, y: q.y / n, z: q.z / n, w: q.w / n });
       if (c.t === 1) this.phase = 'held';
     }
+    this.push = null;
     if (this.grab) this.pull();
     this.rest();
     this.world.step();
     this.time += this.dt;
+    this.listen();
+  }
+
+  // Note impacts, for sound: jumps in speed beyond gravity and the steady pull of a taut chain.
+  // `force` is the size of the jump in m/s. The page empties `hits` every frame.
+  listen() {
+    for (const body of this.bodies) {
+      const v = body.linvel(), m = this.motion.get(body);
+      if (!body.isDynamic() || !m) { this.motion.set(body, { v, steady: 0, quiet: this.time + 0.05 }); continue; }
+      const by = this.push?.body === body ? this.push : { x: 0, y: 0, z: 0 }; // the mouse's own pull is not an impact
+      const jump = Math.hypot(v.x - m.v.x - by.x, v.y - m.v.y - by.y + 9.81 * this.dt, v.z - m.v.z - by.z), force = jump - m.steady;
+      m.v = v; m.steady += (jump - m.steady) * 0.1;
+      const kind = body === this.weight ? 'weight' : body === this.ball ? 'ball' : 'link';
+      if (force < QUIETEST[kind] || this.time < m.quiet || this.hits.length > 200) continue;
+      m.quiet = this.time + 0.04;
+      const p = body.translation(), reach = kind === 'weight' ? 1.15 : kind === 'ball' ? BALL.radius + 0.05 : 0.42;
+      this.hits.push({ kind, force, tug: kind === 'weight' && !!this.grab, x: p.x, time: this.time, concrete: p.y < reach || p.z < WALL + (kind === 'weight' ? 0.8 : reach) });
+    }
   }
 
   // Static friction in the joints: once the weight has crept along for a second, bring it to a full stop.
@@ -194,7 +218,23 @@ export class ChainSim {
     const f = k => m * (90 * (target[k] - p[k]) - 14 * v[k]);
     const F = { x: f('x'), y: f('y'), z: f('z') }, size = Math.hypot(F.x, F.y, F.z), max = this.o.pull * m;
     const s = this.dt * Math.min(1, max / (size || 1));
+    this.push = { body, x: F.x * s / body.mass(), y: F.y * s / body.mass(), z: F.z * s / body.mass() };
     body.applyImpulseAtPoint({ x: F.x * s, y: F.y * s, z: F.z * s }, p, true);
+  }
+
+  // How hard steel is rubbing on steel, for sound: at each joint, how fast the two surfaces slide (m/s)
+  // and how firmly they press, as a multiple of a link's own weight.
+  rubbing() {
+    const chain = [...this.links, this.weight], out = [];
+    for (let i = 0; i < chain.length; i++) {
+      const b = chain[i], c = b.translation(), up = i && chain[i - 1], u = up ? up.translation() : { x: 0, y: HOOK.y, z: 0 };
+      const k = up ? 0.5 : (LINK.a + LINK.R) / (HOOK.y - TOP);
+      const at = { x: c.x + (u.x - c.x) * k, y: c.y + (u.y - c.y) * k, z: c.z + (u.z - c.z) * k };
+      const v = b.velocityAtPoint(at), w = up ? up.velocityAtPoint(at) : { x: 0, y: 0, z: 0 };
+      const slide = Math.hypot(v.x - w.x, v.y - w.y, v.z - w.z), press = (this.motion.get(b)?.steady ?? 0) / (9.81 * this.dt);
+      out.push({ slide, press, x: at.x });
+    }
+    return out;
   }
 
   snapshot() {

@@ -7,6 +7,7 @@ import { sharpen } from 'three/addons/tsl/display/SharpenNode.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { WebGPUPathTracer } from 'three-gpu-pathtracer/webgpu';
 import { ChainSim, initPhysics, COUNT } from './physics.js';
+import { Sound } from './sound.js';
 import { buildScene } from './scene.js';
 
 const STILL_SAMPLES = 40; // where a still stops refining
@@ -73,7 +74,7 @@ async function start() {
   // Start with the weight already held up, so the first press drops it.
   const sim = new ChainSim();
   const skip = seconds => { for (let i = 0; i < seconds * sim.o.hz; i++) sim.step(); };
-  function prepare() { sim.reset(); skip(0.1); sim.lift(1.2); skip(2); sim.snapshot(); sim.prev = sim.curr; ball.removeFromParent(); }
+  function prepare() { sim.reset(); skip(0.1); sim.lift(1.2); skip(2); sim.snapshot(); sim.prev = sim.curr; sim.hits = []; ball.removeFromParent(); }
   prepare();
 
   const p = new THREE.Vector3(), q = new THREE.Quaternion();
@@ -91,7 +92,7 @@ async function start() {
     if (busy || on === still) return;
     release();
     if (!on) { still = false; tracer.pause = true; setSharpness(live); frames = spent = 0; say(''); return refresh(); }
-    busy = true; refresh(); say('Preparing still…');
+    busy = true; sound.rub(); refresh(); say('Preparing still…');
     await new Promise(r => setTimeout(r, 30));
     try {
       if (!tracer) {
@@ -131,6 +132,7 @@ async function start() {
     $('drop').textContent = held ? 'Drop weight' : 'Lift weight';
     $('drop').disabled = still || busy || sim.phase === 'lifting';
     $('ball').disabled = $('slow').disabled = still || busy;
+    $('mute').textContent = sound.muted ? 'Sound off' : 'Sound on';
     $('slow').setAttribute('aria-pressed', slow);
     $('still').textContent = still ? 'Back to live' : 'Path-traced still';
     $('still').disabled = busy;
@@ -138,7 +140,10 @@ async function start() {
     $('hint').textContent = still ? `Drag to change the angle. ${touch ? 'Pinch' : 'Scroll'} to zoom.`
       : `Grab the chain or weight and pull it. Drag the wall to look around. ${touch ? 'Pinch' : 'Scroll'} to zoom.`;
   }
+  const sound = new Sound();
+  for (const type of ['pointerdown', 'pointerup', 'keydown']) addEventListener(type, () => sound.wake(), true);
   const act = {
+    mute() { sound.mute(!sound.muted); refresh(); },
     drop() { if (!sim.drop()) sim.lift(); refresh(); },
     ball() { sim.throwBall(); scene.add(ball); },
     slow() { slow = !slow; refresh(); },
@@ -148,7 +153,7 @@ async function start() {
   };
   for (const id in act) $(id).onclick = e => { act[id](); e.currentTarget.blur(); };
   addEventListener('keydown', e => {
-    const id = { ' ': 'drop', b: 'ball', s: 'slow', p: 'still', r: 'reset' }[e.key.toLowerCase()];
+    const id = { ' ': 'drop', b: 'ball', s: 'slow', p: 'still', r: 'reset', m: 'mute' }[e.key.toLowerCase()];
     if (!id || e.repeat || e.ctrlKey || e.metaKey || e.altKey || (e.key === ' ' && e.target.tagName === 'BUTTON')) return;
     e.preventDefault(); if (!$(id).disabled) act[id]();
   });
@@ -226,12 +231,12 @@ async function start() {
     if (!still && !busy) adapt(ms);
     meter(now);
     controls.update();
-    if (!still && !busy) { sim.advance(dt * (slow ? 0.15 : 1)); pose(); }
+    if (!still && !busy) { const speed = slow ? 0.15 : 1; sim.advance(dt * speed); pose(); if (sim.hits.length) { sound.play(sim.hits, sim.time, speed); sim.hits = []; } sound.rub(sim.rubbing(), speed); }
     if (sim.phase !== phase) { phase = sim.phase; refresh(); }
     if (!busy || !still) draw();
   });
   refresh(); say(''); document.body.classList.add('ready');
-  if (import.meta.env.DEV) window.app = { sim, scene, camera, controls, renderer, act, THREE, setLook, get gpuMs() { return gpu; }, get tracer() { return tracer; } };
+  if (import.meta.env.DEV) window.app = { sound, sim, scene, camera, controls, renderer, act, THREE, setLook, get gpuMs() { return gpu; }, get tracer() { return tracer; } };
 }
 
 start().catch(e => { console.error(e); say(e.message); document.body.classList.add('failed'); });

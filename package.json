@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --port 5183 --strictPort",
     "build": "vite build --base=./",
-    "test": "node test/physics.test.mjs && node test/hang.test.mjs && node test/settle.test.mjs"
+    "test": "node test/physics.test.mjs && node test/hang.test.mjs && node test/settle.test.mjs && node test/sound.test.mjs"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",
