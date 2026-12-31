@@ -61,3 +61,7 @@ These run the same physics as the page. They check that no link comes loose when
 The top-left corner shows which graphics chip is in use. On a Windows laptop with two chips, go to Settings > System > Display > Graphics, set your browser to High performance, then restart the browser fully (`chrome://restart` in Chrome).
 
 This is a visual simulation, not an engineering tool: don't use it to judge whether a real chain or bracket would hold.
+
+## License
+
+[MIT](LICENSE)

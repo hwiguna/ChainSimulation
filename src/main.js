@@ -1,14 +1,17 @@
 import * as THREE from 'three/webgpu';
-import { pass, mrt, normalView, screenUV, builtinAOContext } from 'three/tsl';
+import { pass, mrt, normalView, screenUV, builtinAOContext, renderOutput } from 'three/tsl';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { sharpen } from 'three/addons/tsl/display/SharpenNode.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { WebGPUPathTracer } from 'three-gpu-pathtracer/webgpu';
 import { ChainSim, initPhysics, COUNT } from './physics.js';
 import { buildScene } from './scene.js';
 
-const STILL_SAMPLES = 200;
+const STILL_SAMPLES = 40; // where a still stops refining
+const GOOD_SAMPLES = 15;  // where it already looks finished at a glance
+const SOFTEN = 0.3;       // live sharpening: 0 is strongest, 2 is barely there
 const $ = id => document.getElementById(id);
 const say = text => { $('status').textContent = text; };
 
@@ -49,7 +52,7 @@ async function start() {
   around.texture.needsPMREMUpdate = true;
   for (const m of shiny) { m.envMap = around.texture; m.needsUpdate = true; }
 
-  // Live view: contact shading, a trace of bloom, then tone mapping.
+  // Live view: contact shading, a trace of bloom, tone mapping, then sharpening.
   const pre = pass(scene, camera, { samples: 0 }); pre.transparent = false;
   pre.setMRT(mrt({ output: normalView }));
   const depth = pre.getTextureNode('depth'), normal = pre.getTextureNode();
@@ -60,8 +63,10 @@ async function start() {
   const beauty = pass(scene, camera);
   beauty.contextNode = builtinAOContext(clean.getTextureNode().sample(screenUV).r);
   const post = new THREE.RenderPipeline(renderer);
-  // Full quality has contact shading and bloom. The light version drops both, for GPUs that can't keep up.
-  const plain = pass(scene, camera), looks = { full: beauty.add(bloom(beauty, 0.05, 0.4, 2)), light: plain };
+  post.outputColorTransform = false; // done below, because sharpening needs finished colors
+  const finish = node => renderOutput(node, renderer.toneMapping, renderer.outputColorSpace);
+  // The light version drops contact shading, bloom and sharpening, for GPUs that can't keep up.
+  const looks = { full: sharpen(finish(beauty.add(bloom(beauty, 0.05, 0.4, 2))), SOFTEN), light: finish(pass(scene, camera)) };
   const setLook = name => { if (post.outputNode !== looks[name]) { post.outputNode = looks[name]; post.needsUpdate = true; } };
   setLook('full');
 
@@ -95,9 +100,9 @@ async function start() {
         tracer.addEventListener('progress', e => {
           if (!still) return;
           if (e.stage === 'rendering' && e.samples) {
-            const { avg, samplesPerSecond: rate } = e.samples, left = (STILL_SAMPLES - avg) / rate;
-            const eta = avg < 3 || !Number.isFinite(left) ? '' : left > 90 ? `, about ${Math.round(left / 60)} min left` : `, about ${Math.ceil(left)} s left`;
-            say(`Path tracing ${Math.floor(avg)} / ${STILL_SAMPLES} samples${eta}`);
+            const { avg, samplesPerSecond: rate } = e.samples, left = Math.ceil((STILL_SAMPLES - avg) / rate);
+            const eta = avg < 3 || !Number.isFinite(left) ? '' : left > 90 ? `, about ${Math.round(left / 60)} min left` : `, about ${left} s left`;
+            say(avg < GOOD_SAMPLES ? `Refining still${eta}` : `Good enough to save. Still removing fine grain${eta}`);
           }
           else if (e.stage !== 'rendering') say(e.stage === 'compiling' ? 'Compiling path tracer. The first time can take a while…' : 'Building scene…');
         });
@@ -129,6 +134,9 @@ async function start() {
     $('slow').setAttribute('aria-pressed', slow);
     $('still').textContent = still ? 'Back to live' : 'Path-traced still';
     $('still').disabled = busy;
+    const touch = matchMedia('(pointer: coarse)').matches;
+    $('hint').textContent = still ? `Drag to change the angle. ${touch ? 'Pinch' : 'Scroll'} to zoom.`
+      : `Grab the chain or weight and pull it. Drag the wall to look around. ${touch ? 'Pinch' : 'Scroll'} to zoom.`;
   }
   const act = {
     drop() { if (!sim.drop()) sim.lift(); refresh(); },
@@ -148,25 +156,34 @@ async function start() {
   // Drag any link, the weight or the ball.
   const ray = new THREE.Raycaster(), plane = new THREE.Plane(), hit = new THREE.Vector3(), mouse = new THREE.Vector2();
   const aim = e => { mouse.set(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2); ray.setFromCamera(mouse, camera); };
-  const pick = () => {
+  const under = () => {
     const h = ray.intersectObjects(movers.filter(m => m.parent), true)[0]; if (!h) return null;
     let i; for (let o = h.object; o; o = o.parent) if ((i = movers.indexOf(o)) >= 0) break;
     return { point: h.point, index: i };
+  };
+  // Links are thin, so a near miss counts too. Fingers get more leeway than a mouse.
+  const pick = e => {
+    aim(e); let h = under();
+    for (const r of e.pointerType === 'touch' ? [10, 22] : [6, 12]) for (let k = 0; k < 8 && !h; k++) {
+      aim({ clientX: e.clientX + r * Math.cos(k * Math.PI / 4), clientY: e.clientY + r * Math.sin(k * Math.PI / 4) }); h = under();
+    }
+    aim(e); return h;
   };
   let dragging = false;
   function release() { dragging = false; sim.setGrab(null); controls.enabled = true; renderer.domElement.style.cursor = ''; }
   renderer.domElement.addEventListener('pointerdown', e => {
     if (still || e.button) return;
-    aim(e); const h = pick(); if (!h) return;
+    const h = pick(e); if (!h) return;
+    if (sim.bodies[h.index] === sim.weight && sim.drop()) refresh(); // pulling the held weight lets it go
     controls.enabled = false; dragging = true; renderer.domElement.setPointerCapture(e.pointerId);
     plane.setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()), h.point);
     const local = movers[h.index].worldToLocal(h.point.clone());
     sim.setGrab(sim.bodies[h.index], local, h.point.clone()); renderer.domElement.style.cursor = 'grabbing';
   }, true);
   renderer.domElement.addEventListener('pointermove', e => {
-    if (still) return; aim(e);
-    if (dragging) { if (sim.grab && ray.ray.intersectPlane(plane, hit)) sim.grab.target = hit.clone(); }
-    else if (!e.buttons) renderer.domElement.style.cursor = pick() ? 'grab' : '';
+    if (still) return;
+    if (dragging) { aim(e); if (sim.grab && ray.ray.intersectPlane(plane, hit)) sim.grab.target = hit.clone(); }
+    else if (!e.buttons) renderer.domElement.style.cursor = pick(e) ? 'grab' : '';
   });
   for (const type of ['pointerup', 'pointercancel']) renderer.domElement.addEventListener(type, () => { if (dragging) release(); });
 
@@ -176,6 +193,7 @@ async function start() {
   });
 
   // Trade resolution for smoothness on slower GPUs. Stills always render at full resolution.
+  // Looks matter more here than frame rate, so nothing drops until the page falls below about 20 fps.
   let live = sharp, frames = 0, spent = 0;
   const setSharpness = ratio => { if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio); };
   const queue = renderer.backend.device.queue; let gpu = 0, probing = false;
@@ -187,9 +205,10 @@ async function start() {
     spent += Math.min(ms, gpu || ms);
     if (frames < 8 || (frames < 24 && spent < 600)) return;
     const average = spent / (frames - 3); frames = spent = 0;
-    if (average <= 24) return;
+    if (average <= 52) return;
     if (post.outputNode !== looks.light) return setLook('light'); // costly effects go first, then sharpness
-    if (live > sharp * 0.4) { live = Math.max(sharp * 0.4, live * Math.max(0.5, Math.sqrt(18 / average))); setSharpness(live); }
+    live = Math.max(sharp * 0.4, live * Math.max(0.5, Math.sqrt(45 / average)));
+    setSharpness(live);
   }
 
   // Which chip is drawing, and how fast.
